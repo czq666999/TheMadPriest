@@ -1,0 +1,43 @@
+# Unreal Engine 5.8 Standard .gitignore
+
+# Build & Intermediate outputs
+Binaries/
+Build/
+DerivedDataCache/
+Intermediate/
+Saved/
+Packaged/
+
+# IDE & Project Files
+.vs/
+.vscode/
+.idea/
+.claude/
+.codex/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.sln.docstates
+*.xcworkspace
+*.xcodeproj
+Makefile
+CMakeLists.txt
+compile_commands.json
+.ignore
+
+# Crash reports & logs
+*.log
+*.dmp
+
+# Local terrain generator scratch outputs (optional large raw images)
+Tools/Terrain/Output/*.png
+Tools/Terrain/Output/*.raw
+Tools/Terrain/Output/*.r16
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
