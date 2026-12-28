@@ -37,6 +37,12 @@ Tools/Terrain/Output/*.png
 Tools/Terrain/Output/*.raw
 Tools/Terrain/Output/*.r16
 
+# Third-party Fab asset packs (excluded for repo size & Fab license compliance)
+Content/Singapore_Canal/
+Content/Nanite_Plants_Sample_Collection/
+Content/RPGHeroSquad/
+Content/StyleHex_Studio/
+
 # OS files
 .DS_Store
 Thumbs.db

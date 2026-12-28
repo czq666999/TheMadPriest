@@ -112,10 +112,19 @@ public:
     bool CraftEnhanceMoonlightGu(FName OwnerID, FText& OutMessage);
 
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Gu|Inventory")
+    bool CraftFuseBloodMoonGu(FName OwnerID, float RollOverride, FText& OutMessage);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Gu|Inventory")
+    bool CraftFuseVenomScaleGu(FName OwnerID, float RollOverride, FText& OutMessage);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Gu|Inventory")
     bool UseHealingPotion();
 
     UFUNCTION(BlueprintPure, Category="Gu|Inventory")
     bool FindBestAvailableMoonlightGu(FGuid& OutInstanceID, FName& OutGuID) const;
+
+    UFUNCTION(BlueprintPure, Category="Gu|Inventory")
+    bool FindBestAvailableJadeSkinGu(FGuid& OutInstanceID, FName& OutGuID) const;
 
     UFUNCTION(BlueprintPure, Category="Gu|Inventory")
     bool FindKillerMoveLunarAegisGus(FGuid& OutMoonGuID, FGuid& OutJadeGuID, int32& OutInjuredCount) const;

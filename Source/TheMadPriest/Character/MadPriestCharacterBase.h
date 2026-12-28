@@ -11,9 +11,53 @@ class UAbilitySystemComponent;
 class UGameplayAbility;
 class UGuAttributeSet;
 class UGuInventoryComponent;
+class UCameraOcclusionComponent;
 struct FOnAttributeChangeData;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnGASAttributeChanged, float, NewValue, float, MaxValue);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnGuChatMessageReceived, const FString&, SenderName, const FString&, Message);
+
+USTRUCT(BlueprintType)
+struct THEMADPRIEST_API FGuTeammateInfo
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Team")
+    FString DisplayName;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Team")
+    int32 MasterRank = 1;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Team")
+    float Health = 100.f;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Team")
+    float MaxHealth = 100.f;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Team")
+    FVector Location = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Team")
+    bool bIsLocalPlayer = false;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Team")
+    bool bIsDead = false;
+};
+
+USTRUCT(BlueprintType)
+struct THEMADPRIEST_API FGuRadarBlip
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Radar")
+    FString Label;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Radar")
+    FName Category;
+
+    UPROPERTY(BlueprintReadOnly, Category="Social|Radar")
+    FVector WorldLocation = FVector::ZeroVector;
+};
 
 UCLASS()
 class THEMADPRIEST_API AMadPriestCharacterBase : public ACharacter, public IAbilitySystemInterface
@@ -28,6 +72,12 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "Gu|Inventory")
     UGuInventoryComponent* GetGuInventoryComponent() const { return GuInventoryComponent; }
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Camera")
+    TObjectPtr<UCameraOcclusionComponent> CameraOcclusionComponent;
+
+    UFUNCTION(BlueprintPure, Category="Camera")
+    UCameraOcclusionComponent* GetCameraOcclusionComponent() const { return CameraOcclusionComponent; }
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -129,6 +179,44 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Gu|Save")
     bool LoadCharacterFromSlot(const FString& SlotName, int32 UserIndex = 0);
 
+    // 方向 3：3A 动作手感（本地微顿帧 / 权威击退 / 输入缓冲）
+    UFUNCTION(BlueprintCallable, Category="Combat|Feel")
+    void TriggerHitStop(float DurationSeconds = 0.045f, float TimeDilation = 0.08f);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Combat|Feel")
+    void ApplyCombatKnockback(AActor* TargetActor, FVector Direction, float HorizontalStrength = 520.f, float VerticalBoost = 160.f);
+
+    UFUNCTION(BlueprintCallable, Category="Combat|Feel")
+    void BufferCombatInput(FName ActionTag, float WindowSeconds = 0.25f);
+
+    UFUNCTION(BlueprintCallable, Category="Combat|Feel")
+    bool ConsumeBufferedCombatInput(FName& OutActionTag);
+
+    UFUNCTION(BlueprintPure, Category="Combat|Feel")
+    bool HasBufferedCombatInput() const;
+
+    // 方向 4：联机社交（道号复制 / 聊天广播 / 队友状态 / 小地图雷达）
+    UPROPERTY(Replicated, BlueprintReadOnly, Category="Social")
+    FString PlayerDisplayName = TEXT("道友");
+
+    UPROPERTY(BlueprintAssignable, Category="Social|Chat")
+    FOnGuChatMessageReceived OnChatMessageReceived;
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Social")
+    void SetPlayerDisplayName(const FString& NewName);
+
+    UFUNCTION(BlueprintCallable, Server, Reliable, Category="Social|Chat")
+    void Server_SendChatMessage(const FString& RawMessage);
+
+    UFUNCTION(NetMulticast, Reliable, Category="Social|Chat")
+    void Multicast_ReceiveChatMessage(const FString& SenderName, const FString& Message);
+
+    UFUNCTION(BlueprintPure, Category="Social|Team")
+    TArray<FGuTeammateInfo> GetAllTeammateStates() const;
+
+    UFUNCTION(BlueprintPure, Category="Social|Radar")
+    TArray<FGuRadarBlip> GetNearbyRadarBlips(float MaxRadius = 3500.f) const;
+
 protected:
     virtual void BeginPlay() override;
 
@@ -138,9 +226,13 @@ private:
 
     void HandleRespawn();
     void ApplyDeathStateVisuals(bool bDead);
+    void EndHitStop();
 
     FTransform InitialSpawnTransform;
     FTimerHandle RespawnTimerHandle;
+    FTimerHandle HitStopTimerHandle;
+    FName BufferedCombatAction = NAME_None;
+    double BufferedCombatExpireTime = 0.0;
     FTransform LivingMeshTransform;
     FName LivingMeshProfile;
     FCollisionResponseContainer LivingMeshResponses;

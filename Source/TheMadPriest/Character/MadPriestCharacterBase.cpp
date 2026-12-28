@@ -8,8 +8,10 @@
 #include "Inventory/GuInventoryComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Core/CameraOcclusionComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
+#include "EngineUtils.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
 
@@ -60,6 +62,7 @@ AMadPriestCharacterBase::AMadPriestCharacterBase()
 
     AttributeSet = CreateDefaultSubobject<UGuAttributeSet>(TEXT("AttributeSet"));
     GuInventoryComponent = CreateDefaultSubobject<UGuInventoryComponent>(TEXT("GuInventoryComponent"));
+    CameraOcclusionComponent = CreateDefaultSubobject<UCameraOcclusionComponent>(TEXT("CameraOcclusionComponent"));
 }
 
 UAbilitySystemComponent* AMadPriestCharacterBase::GetAbilitySystemComponent() const
@@ -78,6 +81,7 @@ void AMadPriestCharacterBase::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(AMadPriestCharacterBase, bGASIsDead);
+    DOREPLIFETIME(AMadPriestCharacterBase, PlayerDisplayName);
 }
 
 void AMadPriestCharacterBase::HandleDeath()
@@ -460,4 +464,199 @@ bool AMadPriestCharacterBase::LoadCharacterFromSlot(const FString& SlotName, int
     BroadcastInitialGASAttributes();
     ForceNetUpdate();
     return true;
+}
+
+void AMadPriestCharacterBase::TriggerHitStop(float DurationSeconds, float TimeDilation)
+{
+    if (!IsLocallyControlled() || GetNetMode() == NM_DedicatedServer || DurationSeconds <= 0.f)
+    {
+        return;
+    }
+    const float ClampedDilation = FMath::Clamp(TimeDilation, 0.02f, 1.f);
+    CustomTimeDilation = ClampedDilation;
+    GetWorldTimerManager().ClearTimer(HitStopTimerHandle);
+    GetWorldTimerManager().SetTimer(HitStopTimerHandle, this, &AMadPriestCharacterBase::EndHitStop,
+        FMath::Clamp(DurationSeconds, 0.01f, 0.25f), false);
+}
+
+void AMadPriestCharacterBase::EndHitStop()
+{
+    CustomTimeDilation = 1.f;
+}
+
+void AMadPriestCharacterBase::ApplyCombatKnockback(AActor* TargetActor, FVector Direction,
+    float HorizontalStrength, float VerticalBoost)
+{
+    if (!HasAuthority() || !IsValid(TargetActor) || TargetActor == this)
+    {
+        return;
+    }
+    FVector HorizontalDir(Direction.X, Direction.Y, 0.f);
+    if (HorizontalDir.IsNearlyZero())
+    {
+        HorizontalDir = TargetActor->GetActorLocation() - GetActorLocation();
+        HorizontalDir.Z = 0.f;
+    }
+    HorizontalDir = HorizontalDir.GetSafeNormal();
+    if (HorizontalDir.IsNearlyZero())
+    {
+        return;
+    }
+    if (ACharacter* TargetChar = Cast<ACharacter>(TargetActor))
+    {
+        const FVector LaunchVelocity = HorizontalDir * FMath::Clamp(HorizontalStrength, 0.f, 2000.f)
+            + FVector(0.f, 0.f, FMath::Clamp(VerticalBoost, 0.f, 600.f));
+        TargetChar->LaunchCharacter(LaunchVelocity, true, true);
+    }
+}
+
+void AMadPriestCharacterBase::BufferCombatInput(FName ActionTag, float WindowSeconds)
+{
+    if (ActionTag.IsNone() || !GetWorld())
+    {
+        return;
+    }
+    BufferedCombatAction = ActionTag;
+    BufferedCombatExpireTime = GetWorld()->GetTimeSeconds() + FMath::Clamp(WindowSeconds, 0.05f, 1.0f);
+}
+
+bool AMadPriestCharacterBase::HasBufferedCombatInput() const
+{
+    return !BufferedCombatAction.IsNone() && GetWorld()
+        && GetWorld()->GetTimeSeconds() <= BufferedCombatExpireTime;
+}
+
+bool AMadPriestCharacterBase::ConsumeBufferedCombatInput(FName& OutActionTag)
+{
+    if (!HasBufferedCombatInput())
+    {
+        BufferedCombatAction = NAME_None;
+        OutActionTag = NAME_None;
+        return false;
+    }
+    OutActionTag = BufferedCombatAction;
+    BufferedCombatAction = NAME_None;
+    BufferedCombatExpireTime = 0.0;
+    return true;
+}
+
+void AMadPriestCharacterBase::SetPlayerDisplayName(const FString& NewName)
+{
+    if (HasAuthority() && !NewName.TrimStartAndEnd().IsEmpty())
+    {
+        PlayerDisplayName = NewName.TrimStartAndEnd().Left(24);
+        ForceNetUpdate();
+    }
+}
+
+void AMadPriestCharacterBase::Server_SendChatMessage_Implementation(const FString& RawMessage)
+{
+    FString Trimmed = RawMessage.TrimStartAndEnd();
+    if (Trimmed.IsEmpty())
+    {
+        return;
+    }
+    if (Trimmed.Len() > 160)
+    {
+        Trimmed = Trimmed.Left(160);
+    }
+    const FString Sender = PlayerDisplayName.IsEmpty() ? TEXT("道友") : PlayerDisplayName;
+    if (UWorld* World = GetWorld())
+    {
+        for (TActorIterator<AMadPriestCharacterBase> It(World); It; ++It)
+        {
+            if (IsValid(*It))
+            {
+                It->Multicast_ReceiveChatMessage(Sender, Trimmed);
+            }
+        }
+    }
+}
+
+void AMadPriestCharacterBase::Multicast_ReceiveChatMessage_Implementation(const FString& SenderName, const FString& Message)
+{
+    OnChatMessageReceived.Broadcast(SenderName, Message);
+}
+
+TArray<FGuTeammateInfo> AMadPriestCharacterBase::GetAllTeammateStates() const
+{
+    TArray<FGuTeammateInfo> Results;
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return Results;
+    }
+    for (TActorIterator<AMadPriestCharacterBase> It(World); It; ++It)
+    {
+        const AMadPriestCharacterBase* Char = *It;
+        if (!IsValid(Char))
+        {
+            continue;
+        }
+        FGuTeammateInfo Info;
+        Info.DisplayName = Char->PlayerDisplayName.IsEmpty() ? TEXT("道友") : Char->PlayerDisplayName;
+        Info.MasterRank = FMath::Max(1, FMath::FloorToInt(Char->GetGASMasterRank()));
+        Info.Health = Char->GetGASHealth();
+        Info.MaxHealth = FMath::Max(1.f, Char->GetGASMaxHealth());
+        Info.Location = Char->GetActorLocation();
+        Info.bIsLocalPlayer = Char->IsLocallyControlled();
+        Info.bIsDead = Char->IsGASDead();
+        Results.Add(Info);
+    }
+    return Results;
+}
+
+TArray<FGuRadarBlip> AMadPriestCharacterBase::GetNearbyRadarBlips(float MaxRadius) const
+{
+    TArray<FGuRadarBlip> Blips;
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return Blips;
+    }
+    const FVector Origin = GetActorLocation();
+    const float RadiusSq = FMath::Square(FMath::Max(100.f, MaxRadius));
+
+    for (TActorIterator<AActor> It(World); It; ++It)
+    {
+        const AActor* Actor = *It;
+        if (!IsValid(Actor) || Actor == this)
+        {
+            continue;
+        }
+        const FVector Loc = Actor->GetActorLocation();
+        if (FVector::DistSquared2D(Origin, Loc) > RadiusSq)
+        {
+            continue;
+        }
+
+        if (const AMadPriestCharacterBase* OtherPlayer = Cast<AMadPriestCharacterBase>(Actor))
+        {
+            FGuRadarBlip Blip;
+            Blip.Label = OtherPlayer->PlayerDisplayName;
+            Blip.Category = FName("Teammate");
+            Blip.WorldLocation = Loc;
+            Blips.Add(Blip);
+            continue;
+        }
+
+        const FString ClassName = Actor->GetClass()->GetName();
+        if (ClassName.Contains(TEXT("Boss")))
+        {
+            Blips.Add({ TEXT("Boss"), FName("Boss"), Loc });
+        }
+        else if (ClassName.Contains(TEXT("BP_Enemy_")))
+        {
+            Blips.Add({ TEXT("妖兽"), FName("Enemy"), Loc });
+        }
+        else if (ClassName.Contains(TEXT("BP_Pickup_")))
+        {
+            Blips.Add({ TEXT("野蛊"), FName("WildGu"), Loc });
+        }
+        else if (ClassName.Contains(TEXT("VillageElder")) || ClassName.Contains(TEXT("Workbench")))
+        {
+            Blips.Add({ TEXT("营地"), FName("NPC"), Loc });
+        }
+    }
+    return Blips;
 }

@@ -620,6 +620,115 @@ bool UGuInventoryComponent::CraftEnhanceMoonlightGu(FName OwnerID, FText& OutMes
     return true;
 }
 
+bool UGuInventoryComponent::CraftFuseBloodMoonGu(FName OwnerID, float RollOverride, FText& OutMessage)
+{
+    auto* BaseMoon = GuInstancesArray.Items.FindByPredicate([OwnerID](const FGuInstanceNetItem& Item)
+    {
+        return Item.OwnerID == OwnerID
+            && (Item.GuID == "EnhancedMoonlightGu" || Item.GuID == "MoonlightGu");
+    });
+    if (!HasInventoryAuthority() || !BaseMoon || GetItemCount("SpiderVenomSac") < 2 || GetItemCount("GuEssence") < 1)
+    {
+        OutMessage = NSLOCTEXT("Gu", "FuseBloodMoonNeed", "合炼血月蛊需：已认主月光蛊×1、毒蛛囊×2、蛊精×1");
+        return false;
+    }
+    const float Roll = RollOverride >= 0.f ? FMath::Clamp(RollOverride, 0.f, 1.f) : FMath::FRand();
+    const bool bSucceeded = Roll <= 0.80f;
+    {
+        TGuardValue<bool> Batch(bDeferInventoryBroadcast, true);
+        ConsumeItem("GuEssence", 1);
+        if (bSucceeded)
+        {
+            ConsumeItem("SpiderVenomSac", 2);
+            BaseMoon->GuID = "BloodMoonGu";
+            const FGuDefinitionRow Row = Definition("BloodMoonGu");
+            BaseMoon->CurrentDurability = Row.MaxDurability;
+            BaseMoon->IsInjured = false;
+            BaseMoon->IsDraining = false;
+            GuInstancesArray.MarkItemDirty(*BaseMoon);
+        }
+        else
+        {
+            // 保底机制：失败仅消耗 1 份毒蛛囊，保留主蛊并扣 20 耐久
+            ConsumeItem("SpiderVenomSac", 1);
+            const FGuDefinitionRow Row = Definition(BaseMoon->GuID);
+            BaseMoon->CurrentDurability = FMath::Max(1.f, BaseMoon->CurrentDurability - 20.f);
+            BaseMoon->IsInjured = BaseMoon->CurrentDurability <= Row.InjuredThreshold;
+            GuInstancesArray.MarkItemDirty(*BaseMoon);
+        }
+    }
+    OnInventoryItemsChanged.Broadcast();
+    OnGuInstancesChanged.Broadcast();
+    OutMessage = bSucceeded
+        ? NSLOCTEXT("Gu", "FuseBloodMoonOk", "合炼成功！获得二转·血月蛊（月刃威力大幅提升）")
+        : NSLOCTEXT("Gu", "FuseBloodMoonFail", "合炼失败！返还 1 份毒蛛囊，主蛊损耗 20 耐久");
+    return bSucceeded;
+}
+
+bool UGuInventoryComponent::CraftFuseVenomScaleGu(FName OwnerID, float RollOverride, FText& OutMessage)
+{
+    auto* BaseJade = GuInstancesArray.Items.FindByPredicate([OwnerID](const FGuInstanceNetItem& Item)
+    {
+        return Item.OwnerID == OwnerID && Item.GuID == "JadeSkinGu";
+    });
+    auto* BaseVenom = GuInstancesArray.Items.FindByPredicate([OwnerID](const FGuInstanceNetItem& Item)
+    {
+        return Item.OwnerID == OwnerID && Item.GuID == "VenomGu";
+    });
+    if (!HasInventoryAuthority() || !BaseJade || !BaseVenom || GetItemCount("WolfFang") < 2)
+    {
+        OutMessage = NSLOCTEXT("Gu", "FuseVenomScaleNeed", "合炼毒鳞蛊需：已认主玉皮蛊×1、已认主毒蛊×1、妖狼牙×2");
+        return false;
+    }
+    const FGuid JadeID = BaseJade->InstanceID;
+    const FGuid VenomID = BaseVenom->InstanceID;
+    const float Roll = RollOverride >= 0.f ? FMath::Clamp(RollOverride, 0.f, 1.f) : FMath::FRand();
+    const bool bSucceeded = Roll <= 0.80f;
+    {
+        TGuardValue<bool> Batch(bDeferInventoryBroadcast, true);
+        if (bSucceeded)
+        {
+            ConsumeItem("WolfFang", 2);
+            const int32 VenomIdx = IndexOf(VenomID);
+            if (VenomIdx != INDEX_NONE)
+            {
+                GuInstancesArray.Items.RemoveAt(VenomIdx);
+                GuInstancesArray.MarkArrayDirty();
+            }
+            const int32 JadeIdx = IndexOf(JadeID);
+            if (JadeIdx != INDEX_NONE)
+            {
+                FGuInstanceNetItem& Target = GuInstancesArray.Items[JadeIdx];
+                Target.GuID = "VenomScaleGu";
+                const FGuDefinitionRow Row = Definition("VenomScaleGu");
+                Target.CurrentDurability = Row.MaxDurability;
+                Target.IsInjured = false;
+                Target.IsDraining = false;
+                GuInstancesArray.MarkItemDirty(Target);
+            }
+        }
+        else
+        {
+            ConsumeItem("WolfFang", 1);
+            const int32 JadeIdx = IndexOf(JadeID);
+            if (JadeIdx != INDEX_NONE)
+            {
+                FGuInstanceNetItem& Target = GuInstancesArray.Items[JadeIdx];
+                const FGuDefinitionRow Row = Definition(Target.GuID);
+                Target.CurrentDurability = FMath::Max(1.f, Target.CurrentDurability - 20.f);
+                Target.IsInjured = Target.CurrentDurability <= Row.InjuredThreshold;
+                GuInstancesArray.MarkItemDirty(Target);
+            }
+        }
+    }
+    OnInventoryItemsChanged.Broadcast();
+    OnGuInstancesChanged.Broadcast();
+    OutMessage = bSucceeded
+        ? NSLOCTEXT("Gu", "FuseVenomScaleOk", "合炼成功！获得二转·毒鳞蛊（50% 护体减伤）")
+        : NSLOCTEXT("Gu", "FuseVenomScaleFail", "合炼失败！返还 1 份妖狼牙，双蛊保留，玉皮蛊损耗 20 耐久");
+    return bSucceeded;
+}
+
 bool UGuInventoryComponent::UseHealingPotion()
 {
     auto* Character = Cast<AMadPriestCharacterBase>(GetOwner());
@@ -642,7 +751,21 @@ bool UGuInventoryComponent::UseHealingPotion()
 
 bool UGuInventoryComponent::FindBestAvailableMoonlightGu(FGuid& OutInstanceID, FName& OutGuID) const
 {
-    for (FName Type : { FName("EnhancedMoonlightGu"), FName("MoonlightGu") })
+    for (FName Type : { FName("BloodMoonGu"), FName("EnhancedMoonlightGu"), FName("MoonlightGu") })
+    {
+        if (FindAvailableApertureGu(Type, OutInstanceID))
+        {
+            OutGuID = Type;
+            return true;
+        }
+    }
+    OutGuID = NAME_None;
+    return false;
+}
+
+bool UGuInventoryComponent::FindBestAvailableJadeSkinGu(FGuid& OutInstanceID, FName& OutGuID) const
+{
+    for (FName Type : { FName("VenomScaleGu"), FName("JadeSkinGu") })
     {
         if (FindAvailableApertureGu(Type, OutInstanceID))
         {
@@ -656,7 +779,8 @@ bool UGuInventoryComponent::FindBestAvailableMoonlightGu(FGuid& OutInstanceID, F
 
 bool UGuInventoryComponent::FindKillerMoveLunarAegisGus(FGuid& OutMoonGuID, FGuid& OutJadeGuID, int32& OutInjuredCount) const
 {
-    return FindKillerMoveGus("JadeSkinGu", OutMoonGuID, OutJadeGuID, OutInjuredCount);
+    return FindKillerMoveGus("VenomScaleGu", OutMoonGuID, OutJadeGuID, OutInjuredCount)
+        || FindKillerMoveGus("JadeSkinGu", OutMoonGuID, OutJadeGuID, OutInjuredCount);
 }
 
 bool UGuInventoryComponent::FindKillerMoveVenomMoonGus(FGuid& OutMoonGuID, FGuid& OutVenomGuID, int32& OutInjuredCount) const
